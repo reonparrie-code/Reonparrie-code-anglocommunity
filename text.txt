@@ -1,0 +1,1118 @@
+```bash name=create_anglocommunity_repo.sh
+#!/usr/bin/env bash
+# create_anglocommunity_repo.sh
+#
+# Creates the Anglo Community project files (backend + frontend), initializes a git branch
+# (anglo-community/add-app), commits, attempts to push to the configured origin, and creates a ZIP.
+#
+# Usage:
+# 1. Save this file locally: create_anglocommunity_repo.sh
+# 2. Make it executable: chmod +x create_anglocommunity_repo.sh
+# 3. Run: ./create_anglocommunity_repo.sh
+#
+# Requirements:
+# - git configured and origin remote already set (the script will attempt `git push -u origin anglo-community/add-app`)
+# - unzip/zip available to create ZIP
+#
+# After running: check files, run `npm install` in backend and frontend, configure env files and push if needed.
+set -euo pipefail
+
+BRANCH="anglo-community/add-app"
+ZIP_NAME="anglocommunity.zip"
+
+echo "Creating Anglo Community project tree..."
+
+# Root files
+mkdir -p backend/frontend frontend .github/workflows backend/src backend/src/routes backend/src/utils backend/prisma frontend/src frontend/src/pages
+
+cat > README.md <<'EOF'
+# Anglo Community — Dating App (Render-ready)
+
+Overview
+- Anglo Community: dating app scaffold with sign up / sign in, admin approval required, user profiles with photos (S3), real-time messaging (Socket.IO), and an admin panel.
+- This repo is configured for production on Render using a managed PostgreSQL database and AWS S3 (or any S3-compatible) for photo storage.
+
+Important
+- Replace all example secrets with strong values before production.
+- Do NOT commit real secrets to the repository. Use platform environment variables.
+
+Quick local run (dev)
+1. Install Docker & Docker Compose.
+2. Copy `.env.example` files to `.env` in backend/ and frontend/ and set values (see below).
+3. Run:
+   docker-compose up --build
+4. Backend: http://localhost:4000
+   Frontend: http://localhost:3000
+
+Production (Render) summary
+1. Push repo to GitHub.
+2. Create Managed Postgres on Render (copy DATABASE_URL).
+3. Create an S3 bucket (or S3-compatible storage).
+4. Create Render services:
+   - Backend: Docker (backend/Dockerfile), set env vars.
+   - Frontend: Static or Docker (frontend/Dockerfile), set VITE_API_URL / VITE_SOCKET_URL.
+5. Ensure environment variables are set in Render (see backend/.env.example).
+6. Optionally run migrations manually or rely on start.sh which runs `npx prisma migrate deploy` on start.
+7. Create admin using backend/create-admin.js.
+
+Required environment variables (backend)
+- DATABASE_URL=postgresql://user:pass@host:port/dbname
+- PORT=4000
+- JWT_SECRET=replace_with_strong_secret
+- JWT_EXPIRES_IN=7d
+- SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS
+- FRONTEND_URL=https://your-frontend-url
+- S3_BUCKET, S3_REGION, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, S3_ENDPOINT (optional)
+- UPLOAD_BASE_URL (optional)
+- SENTRY_DSN (optional; recommended to set in Render, not commit)
+
+Frontend env (frontend/.env)
+- VITE_API_URL=https://your-backend-url/api
+- VITE_SOCKET_URL=https://your-backend-url
+
+Security notes
+- Use HTTPS (Render provides TLS).
+- Use a strong JWT secret.
+- Use S3 or other durable storage for uploads.
+- Add moderation, reporting, and safety features before public launch.
+
+If you need help pushing the branch or creating a PR, run:
+  git checkout -b anglo-community/add-app
+  git add .
+  git commit -m "Add Anglo Community dating app (backend + frontend, Render-ready)"
+  git push -u origin anglo-community/add-app
+
+Then open a PR on GitHub to merge into main.
+
+EOF
+
+cat > render.yaml <<'EOF'
+version: 0.3
+services:
+  - type: web
+    name: anglo-backend
+    env: docker
+    repo: REPLACE_WITH_GITHUB_REPO
+    branch: main
+    dockerfilePath: backend/Dockerfile
+    plan: starter
+  - type: static
+    name: anglo-frontend
+    env: static
+    repo: REPLACE_WITH_GITHUB_REPO
+    branch: main
+    buildCommand: "cd frontend && npm ci && npm run build"
+    publishPath: frontend/dist
+databases:
+  - name: anglo-db
+    plan: starter
+    region: oregon
+EOF
+
+cat > docker-compose.yml <<'EOF'
+version: "3.8"
+services:
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: anglocom
+      POSTGRES_PASSWORD: changeme
+      POSTGRES_DB: anglocom
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  backend:
+    build: ./backend
+    env_file:
+      - ./backend/.env.example
+    ports:
+      - "4000:4000"
+    volumes:
+      - ./backend/uploads:/app/uploads
+    depends_on:
+      - db
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:5173"
+    env_file:
+      - ./frontend/.env.example
+    depends_on:
+      - backend
+
+volumes:
+  db-data:
+EOF
+
+cat > .github/workflows/ci.yml <<'EOF'
+name: CI
+
+on:
+  push:
+    branches: [ main, anglo-community/add-app ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 18
+      - name: Install dependencies
+        run: npm ci
+      - name: Prisma generate
+        run: npx prisma generate
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 18
+      - name: Install dependencies
+        run: npm ci
+      - name: Build
+        run: npm run build
+EOF
+
+# -------------------------------
+# Backend files
+# -------------------------------
+cat > backend/.env.example <<'EOF'
+PORT=4000
+DATABASE_URL=postgresql://anglocom:changeme@db:5432/anglocom
+JWT_SECRET=replace_with_a_strong_secret
+JWT_EXPIRES_IN=7d
+
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USER=you@example.com
+SMTP_PASS=your_smtp_password
+FRONTEND_URL=http://localhost:3000
+
+# AWS S3 / S3-compatible storage
+S3_BUCKET=your-s3-bucket
+S3_REGION=us-east-1
+S3_ACCESS_KEY_ID=YOUR_AWS_ACCESS_KEY_ID
+S3_SECRET_ACCESS_KEY=YOUR_AWS_SECRET_ACCESS_KEY
+S3_ENDPOINT=
+
+# Optional base URL override for uploaded files (e.g., CDN)
+UPLOAD_BASE_URL=
+
+# Sentry (set in Render, do NOT commit secrets)
+SENTRY_DSN=
+EOF
+
+cat > backend/Dockerfile <<'EOF'
+FROM node:18-alpine AS builder
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --production
+COPY . .
+RUN npx prisma generate
+
+FROM node:18-alpine
+WORKDIR /app
+COPY --from=builder /app .
+ENV NODE_ENV=production
+EXPOSE 4000
+ENTRYPOINT ["./start.sh"]
+CMD ["node", "src/index.js"]
+EOF
+
+cat > backend/package.json <<'EOF'
+{
+  "name": "anglo-backend",
+  "version": "1.0.0",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "nodemon --watch './**/*' --exec node src/index.js",
+    "start": "node src/index.js",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate": "prisma migrate deploy"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.0.0",
+    "@aws-sdk/client-s3": "^3.500.0",
+    "bcrypt": "^5.1.0",
+    "cors": "^2.8.5",
+    "express": "^4.18.2",
+    "helmet": "^7.0.0",
+    "jsonwebtoken": "^9.0.0",
+    "multer": "^1.4.5-lts.1",
+    "nodemailer": "^6.9.3",
+    "socket.io": "^4.8.0",
+    "express-rate-limit": "^6.8.0",
+    "zod": "^3.20.2",
+    "dotenv": "^16.3.1",
+    "prisma": "^5.0.0"
+  },
+  "devDependencies": {
+    "nodemon": "^2.0.22"
+  }
+}
+EOF
+
+cat > backend/prisma/schema.prisma <<'EOF'
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id         String    @id @default(cuid())
+  email      String    @unique
+  password   String
+  name       String?
+  bio        String?
+  interests  String?
+  dob        DateTime?
+  location   String?
+  approved   Boolean   @default(false)
+  isAdmin    Boolean   @default(false)
+  createdAt  DateTime  @default(now())
+  photos     Photo[]
+  sentMessages Message[] @relation("sent")
+  receivedMessages Message[] @relation("received")
+}
+
+model Photo {
+  id       String   @id @default(cuid())
+  url      String
+  user     User     @relation(fields: [userId], references: [id])
+  userId   String
+  createdAt DateTime @default(now())
+}
+
+model Message {
+  id        String   @id @default(cuid())
+  from      User     @relation("sent", fields: [fromId], references: [id])
+  fromId    String
+  to        User     @relation("received", fields: [toId], references: [id])
+  toId      String
+  content   String
+  createdAt DateTime @default(now())
+  read      Boolean  @default(false)
+}
+EOF
+
+cat > backend/src/index.js <<'EOF'
+const express = require("express");
+const http = require("http");
+const { Server } = require("socket.io");
+const cors = require("cors");
+const helmet = require("helmet");
+const rateLimit = require("express-rate-limit");
+const { PrismaClient } = require("@prisma/client");
+const authRoutes = require("./routes/auth");
+const userRoutes = require("./routes/users");
+const adminRoutes = require("./routes/admin");
+const socketHandler = require("./socket");
+const path = require("path");
+const fs = require("fs");
+require("dotenv").config();
+
+const prisma = new PrismaClient();
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: { origin: process.env.FRONTEND_URL || "http://localhost:3000" },
+});
+
+app.use(helmet());
+app.use(express.json());
+app.use(cors({ origin: process.env.FRONTEND_URL || "http://localhost:3000" }));
+
+const limiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 300,
+});
+app.use(limiter);
+
+// Serve local uploads only for local development. In production, photos should be on S3.
+const UPLOAD_DIR = path.resolve(__dirname, "../uploads");
+if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+app.use("/uploads", express.static(UPLOAD_DIR));
+
+app.use("/api/auth", authRoutes(prisma));
+app.use("/api/users", userRoutes(prisma));
+app.use("/api/admin", adminRoutes(prisma));
+
+// Socket setup
+socketHandler(io, prisma);
+
+const PORT = process.env.PORT || 4000;
+server.listen(PORT, () => {
+  console.log("Server running on port", PORT);
+});
+EOF
+
+cat > backend/src/middleware/auth.js <<'EOF'
+const jwt = require("jsonwebtoken");
+
+function authMiddleware(requireAdmin = false) {
+  return (req, res, next) => {
+    const auth = req.headers.authorization;
+    if (!auth) return res.status(401).json({ error: "No auth token" });
+    const token = auth.split(" ")[1];
+    try {
+      const payload = jwt.verify(token, process.env.JWT_SECRET);
+      if (requireAdmin && !payload.isAdmin) return res.status(403).json({ error: "Admin required" });
+      req.user = payload;
+      next();
+    } catch (err) {
+      return res.status(401).json({ error: "Invalid token" });
+    }
+  };
+}
+
+module.exports = authMiddleware;
+EOF
+
+cat > backend/src/utils/s3.js <<'EOF'
+const { S3Client, PutObjectCommand } = require("@aws-sdk/client-s3");
+
+const s3Client = new S3Client({
+  region: process.env.S3_REGION,
+  endpoint: process.env.S3_ENDPOINT || undefined,
+  credentials: {
+    accessKeyId: process.env.S3_ACCESS_KEY_ID,
+    secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
+  },
+  forcePathStyle: !!process.env.S3_ENDPOINT,
+});
+
+async function uploadBufferToS3(buffer, key, contentType) {
+  const bucket = process.env.S3_BUCKET;
+  const cmd = new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    Body: buffer,
+    ContentType: contentType,
+    ACL: "public-read",
+  });
+  await s3Client.send(cmd);
+  if (process.env.UPLOAD_BASE_URL) {
+    return `${process.env.UPLOAD_BASE_URL.replace(/\/$/, "")}/${key}`;
+  }
+  if (process.env.S3_ENDPOINT) {
+    const endpoint = process.env.S3_ENDPOINT.replace(/\/$/, "");
+    return `${endpoint}/${bucket}/${key}`;
+  }
+  return `https://${bucket}.s3.${process.env.S3_REGION}.amazonaws.com/${key}`;
+}
+
+module.exports = { uploadBufferToS3 };
+EOF
+
+cat > backend/src/utils/email.js <<'EOF'
+const nodemailer = require("nodemailer");
+
+async function sendEmail({ to, subject, text, html }) {
+  if (!process.env.SMTP_HOST) return;
+  const transporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port: Number(process.env.SMTP_PORT || 587),
+    secure: false,
+    auth: {
+      user: process.env.SMTP_USER,
+      pass: process.env.SMTP_PASS
+    }
+  });
+  const info = await transporter.sendMail({
+    from: process.env.SMTP_USER,
+    to,
+    subject,
+    text,
+    html
+  });
+  return info;
+}
+
+module.exports = sendEmail;
+EOF
+
+cat > backend/src/routes/auth.js <<'EOF'
+const express = require("express");
+const bcrypt = require("bcrypt");
+const jwt = require("jsonwebtoken");
+const multer = require("multer");
+const { z } = require("zod");
+const { uploadBufferToS3 } = require("../utils/s3");
+const path = require("path");
+const sendEmail = require("../utils/email");
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+
+module.exports = (prisma) => {
+  const router = express.Router();
+
+  const SignupSchema = z.object({
+    email: z.string().email(),
+    password: z.string().min(8),
+    name: z.string().optional(),
+    dob: z.string().optional(),
+    location: z.string().optional(),
+    interests: z.string().optional(),
+    bio: z.string().optional(),
+  });
+
+  router.post("/signup", upload.array("photos", 6), async (req, res) => {
+    try {
+      const result = SignupSchema.parse(req.body);
+      if (result.dob) {
+        const dob = new Date(result.dob);
+        const age = (Date.now() - dob.getTime()) / (1000 * 60 * 60 * 24 * 365.25);
+        if (age < 18) return res.status(400).json({ error: "Must be at least 18" });
+      }
+      const exists = await prisma.user.findUnique({ where: { email: result.email } });
+      if (exists) return res.status(400).json({ error: "Email exists" });
+      const passwordHash = await bcrypt.hash(result.password, 10);
+      const user = await prisma.user.create({
+        data: {
+          email: result.email,
+          password: passwordHash,
+          name: result.name,
+          dob: result.dob ? new Date(result.dob) : null,
+          location: result.location,
+          interests: result.interests,
+          bio: result.bio,
+          approved: false
+        },
+      });
+      if (req.files && req.files.length) {
+        for (const f of req.files) {
+          const ext = path.extname(f.originalname) || ".jpg";
+          const key = `users/${user.id}/${Date.now()}-${Math.random().toString(36).slice(2)}${ext}`;
+          const url = await uploadBufferToS3(f.buffer, key, f.mimetype);
+          await prisma.photo.create({ data: { url, userId: user.id } });
+        }
+      }
+      sendEmail({
+        to: process.env.SMTP_USER,
+        subject: `New signup awaiting approval: ${user.email}`,
+        text: `A new user signed up: ${user.email}. Visit admin panel to approve.`
+      }).catch(console.error);
+      res.json({ ok: true, message: "Signup complete — pending admin approval" });
+    } catch (err) {
+      console.error(err);
+      res.status(400).json({ error: err?.message || "Invalid data" });
+    }
+  });
+
+  router.post("/signin", async (req, res) => {
+    const { email, password } = req.body;
+    if (!email || !password) return res.status(400).json({ error: "Email and password required" });
+    const user = await prisma.user.findUnique({ where: { email } });
+    if (!user) return res.status(400).json({ error: "Invalid credentials" });
+    const ok = await bcrypt.compare(password, user.password);
+    if (!ok) return res.status(400).json({ error: "Invalid credentials" });
+    if (!user.approved) return res.status(403).json({ error: "Account pending admin approval" });
+    const token = jwt.sign({ id: user.id, email: user.email, isAdmin: user.isAdmin }, process.env.JWT_SECRET, {
+      expiresIn: process.env.JWT_EXPIRES_IN || "7d",
+    });
+    res.json({ token, user: { id: user.id, email: user.email, name: user.name, isAdmin: user.isAdmin } });
+  });
+
+  return router;
+};
+EOF
+
+cat > backend/src/routes/users.js <<'EOF'
+const express = require("express");
+const auth = require("../middleware/auth");
+const multer = require("multer");
+const { uploadBufferToS3 } = require("../utils/s3");
+const path = require("path");
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+
+module.exports = (prisma) => {
+  const router = express.Router();
+
+  router.get("/me", auth(), async (req, res) => {
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      include: { photos: true },
+    });
+    res.json({ user });
+  });
+
+  router.get("/:id", auth(), async (req, res) => {
+    const user = await prisma.user.findUnique({
+      where: { id: req.params.id },
+      include: { photos: true },
+    });
+    if (!user) return res.status(404).json({ error: "Not found" });
+    res.json({ user });
+  });
+
+  router.post("/me/photo", auth(), upload.single("photo"), async (req, res) => {
+    if (!req.file) return res.status(400).json({ error: "No file" });
+    const ext = path.extname(req.file.originalname) || ".jpg";
+    const key = `users/${req.user.id}/${Date.now()}-${Math.random().toString(36).slice(2)}${ext}`;
+    const url = await uploadBufferToS3(req.file.buffer, key, req.file.mimetype);
+    const photo = await prisma.photo.create({ data: { url, userId: req.user.id } });
+    res.json({ photo });
+  });
+
+  router.put("/me", auth(), async (req, res) => {
+    const { name, bio, interests, location } = req.body;
+    const updated = await prisma.user.update({
+      where: { id: req.user.id },
+      data: { name, bio, interests, location },
+    });
+    res.json({ user: updated });
+  });
+
+  return router;
+};
+EOF
+
+cat > backend/src/routes/admin.js <<'EOF'
+const express = require("express");
+const auth = require("../middleware/auth");
+const sendEmail = require("../utils/email");
+
+module.exports = (prisma) => {
+  const router = express.Router();
+
+  // list pending users
+  router.get("/pending", auth(true), async (req, res) => {
+    const list = await prisma.user.findMany({ where: { approved: false } , include: { photos: true}});
+    res.json({ list });
+  });
+
+  // approve a user
+  router.post("/approve/:id", auth(true), async (req, res) => {
+    const id = req.params.id;
+    const user = await prisma.user.update({ where: { id }, data: { approved: true } });
+    await sendEmail({
+      to: user.email,
+      subject: "Your Anglo Community account approved",
+      text: `Hi ${user.name || ""}, your account has been approved. You can now sign in.`
+    }).catch(console.error);
+    res.json({ ok: true, user });
+  });
+
+  // reject (delete)
+  router.post("/reject/:id", auth(true), async (req, res) => {
+    const id = req.params.id;
+    const user = await prisma.user.delete({ where: { id } });
+    res.json({ ok: true });
+  });
+
+  return router;
+};
+EOF
+
+cat > backend/src/socket.js <<'EOF'
+const jwt = require("jsonwebtoken");
+
+module.exports = (io, prisma) => {
+  const online = new Map(); // userId -> socketId
+
+  io.use(async (socket, next) => {
+    const token = socket.handshake.auth?.token || socket.handshake.query?.token;
+    if (!token) return next(new Error("auth required"));
+    try {
+      const payload = jwt.verify(token, process.env.JWT_SECRET);
+      if (!payload) return next(new Error("invalid token"));
+      socket.user = payload;
+      const user = await prisma.user.findUnique({ where: { id: payload.id } });
+      if (!user || !user.approved) return next(new Error("not approved"));
+      return next();
+    } catch (err) {
+      return next(new Error("auth error"));
+    }
+  });
+
+  io.on("connection", (socket) => {
+    const userId = socket.user.id;
+    online.set(userId, socket.id);
+    socket.emit("connected", { userId });
+
+    socket.on("private_message", async ({ toId, content }) => {
+      const msg = await prisma.message.create({
+        data: {
+          fromId: userId,
+          toId,
+          content
+        }
+      });
+      const targetSocketId = online.get(toId);
+      if (targetSocketId) {
+        io.to(targetSocketId).emit("private_message", {
+          id: msg.id,
+          fromId: userId,
+          toId,
+          content: msg.content,
+          createdAt: msg.createdAt
+        });
+      }
+      socket.emit("message_sent", { id: msg.id });
+    });
+
+    socket.on("disconnect", () => {
+      online.delete(userId);
+    });
+  });
+};
+EOF
+
+cat > backend/create-admin.js <<'EOF'
+/**
+ * Script to mark a user as admin (run once).
+ * Usage:
+ *  node create-admin.js user@example.com
+ *
+ * Make sure NODE_ENV and DATABASE_URL are set or create a .env file.
+ */
+const { PrismaClient } = require("@prisma/client");
+require("dotenv").config();
+const prisma = new PrismaClient();
+
+async function main() {
+  const email = process.argv[2];
+  if (!email) {
+    console.error("Provide email: node create-admin.js user@example.com");
+    process.exit(1);
+  }
+  const user = await prisma.user.findUnique({ where: { email } });
+  if (!user) {
+    console.error("User not found:", email);
+    process.exit(1);
+  }
+  await prisma.user.update({ where: { id: user.id }, data: { isAdmin: true, approved: true } });
+  console.log("User promoted to admin and approved:", email);
+  process.exit(0);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
+EOF
+
+cat > backend/start.sh <<'EOF'
+#!/usr/bin/env bash
+set -e
+# Run prisma migrations (deploy) and start the server
+if [ -f ./node_modules/.bin/prisma ]; then
+  echo "Running prisma migrate deploy..."
+  npx prisma migrate deploy || true
+else
+  echo "Prisma binary not found; skipping migrations. Run 'npm ci' and ensure DATABASE_URL is set to run migrations."
+fi
+exec node src/index.js
+EOF
+chmod +x backend/start.sh
+
+cat > backend/.gitignore <<'EOF'
+node_modules
+.env
+uploads
+/dev.db
+EOF
+
+# -------------------------------
+# Frontend files
+# -------------------------------
+cat > frontend/.env.example <<'EOF'
+VITE_API_URL=http://localhost:4000/api
+VITE_SOCKET_URL=http://localhost:4000
+EOF
+
+cat > frontend/Dockerfile <<'EOF'
+FROM node:18-alpine
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+EXPOSE 5173
+CMD ["npm", "run", "preview", "--", "--port", "5173", "--host"]
+EOF
+
+cat > frontend/package.json <<'EOF'
+{
+  "name": "anglo-frontend",
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --port 5173 --strictPort"
+  },
+  "dependencies": {
+    "axios": "^1.4.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "socket.io-client": "^4.8.0"
+  },
+  "devDependencies": {
+    "vite": "^5.0.0",
+    "@vitejs/plugin-react": "^4.0.0"
+  }
+}
+EOF
+
+cat > frontend/index.html <<'EOF'
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>Anglo Community</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
+EOF
+
+cat > frontend/src/main.jsx <<'EOF'
+import React from "react";
+import { createRoot } from "react-dom/client";
+import App from "./App";
+import "./styles.css";
+
+createRoot(document.getElementById("root")).render(<App />);
+EOF
+
+cat > frontend/src/App.jsx <<'EOF'
+import React, { useState, useEffect } from "react";
+import SignUp from "./pages/SignUp";
+import SignIn from "./pages/SignIn";
+import Profile from "./pages/Profile";
+import Admin from "./pages/Admin";
+import Messages from "./pages/Messages";
+
+function App() {
+  const [token, setToken] = useState(localStorage.getItem("token"));
+  const [user, setUser] = useState(null);
+
+  useEffect(() => {
+    if (token) {
+      fetch(`${import.meta.env.VITE_API_URL}/users/me`, {
+        headers: { Authorization: `Bearer ${token}` }
+      }).then(r => r.json()).then(d => {
+        if (d.user) setUser(d.user);
+        else { setToken(null); localStorage.removeItem("token"); }
+      }).catch(()=>{setToken(null);localStorage.removeItem("token");});
+    }
+  }, [token]);
+
+  if (!token) {
+    return (
+      <div className="container">
+        <h1>Anglo Community</h1>
+        <SignUp />
+        <hr />
+        <SignIn onSignIn={(t)=>{ setToken(t); localStorage.setItem("token", t);}} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="container">
+      <h1>Anglo Community</h1>
+      <p>Signed in as: {user?.email}</p>
+      <Profile token={token} user={user} />
+      <Messages token={token} user={user} />
+      {user?.isAdmin && <Admin token={token} />}
+      <button onClick={()=>{localStorage.removeItem("token"); window.location.reload();}}>Sign out</button>
+    </div>
+  );
+}
+
+export default App;
+EOF
+
+cat > frontend/src/pages/SignUp.jsx <<'EOF'
+import React, { useState } from "react";
+import axios from "axios";
+
+export default function SignUp() {
+  const [form, setForm] = useState({ email:"", password:"", name:"", dob:"", location:"", interests:"", bio:"" });
+  const [message, setMessage] = useState("");
+  const handle = async (e) => {
+    e.preventDefault();
+    const fd = new FormData();
+    Object.entries(form).forEach(([k,v]) => v && fd.append(k, v));
+    const photos = document.getElementById("photos")?.files;
+    if (photos) for (const p of photos) fd.append("photos", p);
+    try {
+      const res = await axios.post(`${import.meta.env.VITE_API_URL}/auth/signup`, fd, { headers: { "Content-Type": "multipart/form-data" } });
+      setMessage(res.data.message || "Signed up, pending approval");
+    } catch (err) {
+      setMessage(err.response?.data?.error || "Error");
+    }
+  };
+  return (
+    <div>
+      <h2>Sign up</h2>
+      <form onSubmit={handle}>
+        <input placeholder="Email" onChange={e=>setForm({...form,email:e.target.value})} /><br/>
+        <input placeholder="Password (min 8)" type="password" onChange={e=>setForm({...form,password:e.target.value})} /><br/>
+        <input placeholder="Name" onChange={e=>setForm({...form,name:e.target.value})} /><br/>
+        <input type="date" onChange={e=>setForm({...form,dob:e.target.value})} /><br/>
+        <input placeholder="Location" onChange={e=>setForm({...form,location:e.target.value})} /><br/>
+        <input placeholder="Interests" onChange={e=>setForm({...form,interests:e.target.value})} /><br/>
+        <textarea placeholder="Bio" onChange={e=>setForm({...form,bio:e.target.value})} /><br/>
+        <input id="photos" type="file" multiple accept="image/*" /><br/>
+        <button type="submit">Sign Up</button>
+      </form>
+      <p>{message}</p>
+      <p>By signing up you confirm you are 18+ and agree to our Terms & Privacy.</p>
+    </div>
+  );
+}
+EOF
+
+cat > frontend/src/pages/SignIn.jsx <<'EOF'
+import React, { useState } from "react";
+import axios from "axios";
+
+export default function SignIn({ onSignIn }) {
+  const [email,setEmail]=useState("");
+  const [password,setPassword]=useState("");
+  const [msg,setMsg]=useState("");
+  const handle = async (e) => {
+    e.preventDefault();
+    try {
+      const res = await axios.post(`${import.meta.env.VITE_API_URL}/auth/signin`, { email, password });
+      onSignIn(res.data.token);
+    } catch (err) {
+      setMsg(err.response?.data?.error || "Error");
+    }
+  };
+  return (
+    <div>
+      <h2>Sign in</h2>
+      <form onSubmit={handle}>
+        <input placeholder="Email" onChange={e=>setEmail(e.target.value)} /><br/>
+        <input placeholder="Password" type="password" onChange={e=>setPassword(e.target.value)} /><br/>
+        <button type="submit">Sign In</button>
+      </form>
+      <p>{msg}</p>
+    </div>
+  );
+}
+EOF
+
+cat > frontend/src/pages/Profile.jsx <<'EOF'
+import React, { useEffect, useState } from "react";
+import axios from "axios";
+
+export default function Profile({ token, user }) {
+  const [profile, setProfile] = useState(user);
+  const [name, setName] = useState(user?.name || "");
+  const [file, setFile] = useState(null);
+
+  useEffect(()=>{
+    if (token) {
+      axios.get(`${import.meta.env.VITE_API_URL}/users/me`, { headers: { Authorization: `Bearer ${token}` }})
+        .then(r=>setProfile(r.data.user))
+        .catch(()=>{});
+    }
+  }, [token]);
+
+  const save = async () => {
+    await axios.put(`${import.meta.env.VITE_API_URL}/users/me`, { name }, { headers: { Authorization: `Bearer ${token}` }});
+    alert("Saved");
+  };
+
+  const upload = async () => {
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("photo", file);
+    const res = await axios.post(`${import.meta.env.VITE_API_URL}/users/me/photo`, fd, { headers: { Authorization: `Bearer ${token}`, "Content-Type":"multipart/form-data" } });
+    alert("Uploaded");
+    const r = await axios.get(`${import.meta.env.VITE_API_URL}/users/me`, { headers: { Authorization: `Bearer ${token}` }});
+    setProfile(r.data.user);
+  };
+
+  return (
+    <div>
+      <h3>Profile</h3>
+      <div>Email: {profile?.email}</div>
+      <div>Name: <input value={name} onChange={e=>setName(e.target.value)} /></div>
+      <button onClick={save}>Save</button>
+      <div>
+        <h4>Photos</h4>
+        {profile?.photos?.map(p=> <img key={p.id} src={p.url} alt="photo" width={100} />)}
+      </div>
+      <div>
+        <h4>Upload Photo</h4>
+        <input type="file" accept="image/*" onChange={e=>setFile(e.target.files[0])} />
+        <button onClick={upload}>Upload</button>
+      </div>
+    </div>
+  );
+}
+EOF
+
+cat > frontend/src/pages/Admin.jsx <<'EOF'
+import React, { useEffect, useState } from "react";
+import axios from "axios";
+
+export default function Admin({ token }) {
+  const [pending, setPending] = useState([]);
+  useEffect(()=>{ fetchPending(); }, []);
+  const fetchPending = async () => {
+    const res = await axios.get(`${import.meta.env.VITE_API_URL}/admin/pending`, { headers: { Authorization: `Bearer ${token}` }});
+    setPending(res.data.list || []);
+  };
+  const approve = async (id) => {
+    await axios.post(`${import.meta.env.VITE_API_URL}/admin/approve/${id}`, {}, { headers: { Authorization: `Bearer ${token}` }});
+    fetchPending();
+  };
+  const reject = async (id) => {
+    await axios.post(`${import.meta.env.VITE_API_URL}/admin/reject/${id}`, {}, { headers: { Authorization: `Bearer ${token}` }});
+    fetchPending();
+  };
+  return (
+    <div>
+      <h3>Admin: Pending Users</h3>
+      {pending.map(u=>(
+        <div key={u.id} style={{border:"1px solid #ccc", padding:8, marginBottom:8}}>
+          <div>{u.email} — {u.name}</div>
+          <div>{u.bio}</div>
+          <div>{u.photos?.map(p=> <img key={p.id} src={p.url} width={80} />)}</div>
+          <button onClick={()=>approve(u.id)}>Approve</button>
+          <button onClick={()=>reject(u.id)}>Reject</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+EOF
+
+cat > frontend/src/pages/Messages.jsx <<'EOF'
+import React, { useEffect, useState } from "react";
+import { io } from "socket.io-client";
+
+export default function Messages({ token, user }) {
+  const [socket, setSocket] = useState(null);
+  const [toId, setToId] = useState("");
+  const [content, setContent] = useState("");
+  const [inbox, setInbox] = useState([]);
+
+  useEffect(()=>{
+    if (!token) return;
+    const s = io(import.meta.env.VITE_SOCKET_URL, { auth: { token } });
+    s.on("connect_error", (err)=> console.error("Socket error", err.message));
+    s.on("private_message", msg => {
+      setInbox(prev => [...prev, msg]);
+    });
+    setSocket(s);
+    return ()=> s.disconnect();
+  }, [token]);
+
+  const send = () => {
+    if (!socket) return;
+    socket.emit("private_message", { toId, content });
+    setInbox(prev => [...prev, { fromId: user.id, toId, content, createdAt: new Date().toISOString() }]);
+    setContent("");
+  };
+
+  return (
+    <div>
+      <h3>Messages</h3>
+      <input placeholder="Recipient user id" value={toId} onChange={e=>setToId(e.target.value)} /><br/>
+      <textarea placeholder="Message" value={content} onChange={e=>setContent(e.target.value)} /><br/>
+      <button onClick={send}>Send</button>
+      <h4>Messages</h4>
+      {inbox.map((m,i)=> <div key={i}><b>{m.fromId}</b> → {m.toId}: {m.content} <small>{m.createdAt}</small></div>)}
+    </div>
+  );
+}
+EOF
+
+cat > frontend/src/styles.css <<'EOF'
+body { font-family: Arial, sans-serif; margin: 0; padding: 20px; background: #f7f7f8; color: #111; }
+.container { max-width: 900px; margin: 0 auto; background: #fff; padding: 20px; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
+input, textarea { width: 100%; padding: 8px; margin: 6px 0; box-sizing: border-box; }
+button { padding: 8px 12px; margin: 6px 0; }
+img { border-radius: 6px; margin-right: 6px; }
+EOF
+
+cat > frontend/.gitignore <<'EOF'
+node_modules
+dist
+.env
+EOF
+
+# -------------------------------
+# Done creating files
+# -------------------------------
+
+echo "Files created."
+
+# Initialize git branch and commit
+if [ ! -d .git ]; then
+  echo "No git repo found. Initializing a new git repo..."
+  git init
+  echo "You should set the remote origin to your GitHub repo now (e.g., git remote add origin <url>)"
+else
+  echo "Using existing git repository."
+fi
+
+echo "Creating branch ${BRANCH}..."
+git checkout -b "${BRANCH}" || git checkout "${BRANCH}" || true
+
+echo "Staging files..."
+git add .
+
+echo "Committing..."
+git commit -m "Add Anglo Community dating app (backend + frontend, Render-ready)" || echo "Nothing to commit."
+
+echo "Attempting to push branch to origin..."
+if git rev-parse --abbrev-ref --symbolic-full-name @{u} >/dev/null 2>&1; then
+  echo "Upstream already set."
+else
+  git push -u origin "${BRANCH}" || echo "Push failed. Ensure origin is set and you have access. You can push manually with: git push -u origin ${BRANCH}"
+fi
+
+echo "Creating ZIP archive ${ZIP_NAME} (excluding .git)..."
+if command -v zip >/dev/null 2>&1; then
+  zip -r "${ZIP_NAME}" . -x ".git/*" >/dev/null
+  echo "ZIP created: ${ZIP_NAME}"
+else
+  echo "zip not installed. To create the archive manually run: zip -r ${ZIP_NAME} . -x .git/*"
+fi
+
+echo ""
+echo "Next steps:"
+echo "1) Review backend/.env.example and frontend/.env.example and create .env files with your secrets (DO NOT commit secrets)."
+echo "2) In backend: run 'npm ci' then 'npx prisma generate' and run migrations against your DATABASE_URL (local or Render)."
+echo "3) Create admin after migrations using: NODE_ENV=production DATABASE_URL=\"<your_db_url>\" node backend/create-admin.js admin@example.com"
+echo "4) Push branch if not pushed: git push -u origin ${BRANCH}"
+echo "5) Open a Pull Request to merge ${BRANCH} into main and deploy to Render following README.md."
+echo ""
+echo "If push failed above, run:"
+echo "  git push -u origin ${BRANCH}"
+echo ""
+echo "Script complete."
+```
